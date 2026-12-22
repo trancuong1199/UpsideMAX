@@ -1,0 +1,8 @@
+logs/
+*.log
+.venv/
+__pycache__/
+.env
+*.env
+*.pass
+.private/
