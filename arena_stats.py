@@ -75,6 +75,14 @@ def fills_since(account, start_ms):
     return fills, sum(int(f["notional"]) for f in fills) / 1e6
 
 
+def role_notional(account, start_ms):
+    """(maker, taker) notional USDC from own fills since start_ms."""
+    fills = fills_since(account, start_ms)[0]
+    maker = sum(int(f["notional"]) for f in fills if f.get("sideRole") == "Maker") / 1e6
+    taker = sum(int(f["notional"]) for f in fills if f.get("sideRole") == "Taker") / 1e6
+    return maker, taker
+
+
 def week_volume(owner, account):
     """Volume this survival week: the larger of own fills and arenaScore.
 

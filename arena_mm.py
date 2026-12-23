@@ -52,6 +52,7 @@ class Bot:
         self.pscale = 10 ** c["priceScale"]
         self.size = int(round(a.size * self.qscale))
         self.max_pos = int(round(a.max_position * self.qscale))
+        self.taker_min = int(round(a.taker_min_pos * self.qscale))
         self.live = {}           # cloid -> {"side": "buy"/"sell", "px": int}
         self.sent_today = 0
         self.day = self._day()
@@ -59,6 +60,9 @@ class Bot:
         self.hp = None
         self.hp_at = 0.0
         self.goal_at = 0.0
+        self.taker_at = 0.0       # last taker order time
+        self.roles_at = 0.0
+        self.maker_n = self.taker_n = 0.0   # week notional by role, from own fills
         log.info("start account=%s owner=%s agent=%s contract=%s(id %s) size=%s maxpos=%s dry=%s",
                  self.account, self.owner, self.agent, a.contract, self.cid, a.size, a.max_position, a.dry_run)
 
@@ -132,6 +136,54 @@ class Bot:
                  orders, a.goal_orders, rej, vol, a.goal_volume, src)
         return orders >= a.goal_orders and vol >= a.goal_volume
 
+    def taker_share(self):
+        """Taker fraction of this week's traded notional, refreshed every 60 s."""
+        if time.time() - self.roles_at > 60:
+            try:
+                self.maker_n, self.taker_n = arena_stats.role_notional(
+                    self.account, arena_stats.week_start_ms()[0])
+                self.roles_at = time.time()
+            except Exception as e:
+                log.warning("role read failed: %r", e)
+                return None
+        total = self.maker_n + self.taker_n
+        return self.taker_n / total if total else None
+
+    def taker_reduce(self, pos, bid, ask):
+        """Reduce inventory with one reduce-only IOC that takes the best opposite quote.
+
+        Runs only when inventory is at least --taker-min-pos, the cooldown has passed
+        and the week's taker share is below --taker-share (maker share stays above
+        1 - taker-share). Own resting orders on the side being hit are cancelled
+        first so the IOC can never trade against them.
+        """
+        a = self.a
+        if a.taker_share <= 0 or abs(pos) < self.taker_min:
+            return
+        if time.time() - self.taker_at < a.taker_cooldown:
+            return
+        share = self.taker_share()
+        if share is None or share >= a.taker_share:
+            return
+        buy = pos < 0
+        hit = "sell" if buy else "buy"
+        own = [c for c, o in self.live.items() if o["side"] == hit]
+        if own:
+            self.cancel(own)
+        px = ask if buy else bid
+        qty = min(self.size, abs(pos))
+        c = str(secrets.randbelow(1 << 62) + 1)
+        r = self.send({"type": "order", "grouping": "na", "orders": [{
+            "a": self.cid, "b": buy, "p": str(px), "s": str(qty), "r": True,
+            "t": {"limit": {"tif": "Ioc"}}, "c": c}]})
+        self.taker_at = time.time()
+        self.sent_today += 1
+        self.roles_at = 0.0
+        st = (r.get("statuses") or [r.get("status")])[0] if r.get("state") != "dry" else "dry"
+        log.info("taker %s %s @ %s (pos %s, week taker share %.1f%%) -> %s",
+                 "buy" if buy else "sell", qty / self.qscale, px, pos / self.qscale,
+                 share * 100, json.dumps(st)[:200])
+
     # ---------- actions ----------
     def cancel(self, cloids):
         if not cloids:
@@ -203,6 +255,8 @@ class Bot:
         want_set = set(want)
 
         hp_low = hp is not None and hp < self.a.min_hp
+        if not hp_low:
+            self.taker_reduce(pos, bid, ask)
         due = time.time() - self.last_refresh >= self.a.refresh
         stale = [c for c, o in self.live.items() if (o["side"], o["px"]) not in want_set]
         # Price-driven re-quotes are rate limited so HP is not burned on every tick.
@@ -275,6 +329,10 @@ def main():
     p.add_argument("--levels", type=int, default=1, help="price levels quoted per side")
     p.add_argument("--level-gap", type=int, default=2, help="ticks between quoted levels")
     p.add_argument("--stop-at", default="", help="local HH:MM to stop (cancels resting orders)")
+    p.add_argument("--taker-share", type=float, default=0,
+                   help="max taker fraction of week notional for reduce-only IOC (0 = maker only; 0.35 keeps maker >= 65%%)")
+    p.add_argument("--taker-min-pos", type=float, default=0.04, help="inventory (base units) before a taker reduce")
+    p.add_argument("--taker-cooldown", type=float, default=15, help="min seconds between taker orders")
     p.add_argument("--goal-orders", type=int, default=0, help="stop once today's accepted new orders reach this")
     p.add_argument("--goal-volume", type=float, default=0, help="...and this week's qualifying volume (USDC) reaches this")
     p.add_argument("--until-done", action="store_true", help="shortcut: --goal-orders 3000 --goal-volume 500000 (3,000 leaves margin over the 2,000 rule)")
