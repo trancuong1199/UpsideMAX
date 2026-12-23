@@ -76,9 +76,15 @@ def fills_since(account, start_ms):
 
 
 def week_volume(owner, account):
-    """Qualifying volume this survival week: arenaScore when it answers, else own fills."""
+    """Volume this survival week: the larger of own fills and arenaScore.
+
+    arenaScore can lag by hours (its view.asOfTime freezes), so own fills are
+    the live figure; the score is kept only in case it counts more.
+    """
+    fills = fills_since(account, week_start_ms()[0])[1]
     try:
         s = q("arenaScore", campaignId=CAMPAIGN, phase="formal", user=owner)
-        return float(s["survival"]["qualifiedVolume"]["value"]), "score"
+        score = float(s["survival"]["qualifiedVolume"]["value"])
     except Exception:
-        return fills_since(account, week_start_ms()[0])[1], "fills"
+        return fills, "fills"
+    return (fills, "fills") if fills >= score else (score, "score")
