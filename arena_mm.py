@@ -25,6 +25,9 @@ from arena_api import Wire, Rejected, GatewayError, now  # noqa: E402
 from arena_trade import profile, authority, agent_signer, outcome  # noqa: E402
 from arena_wallet import envelope  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import arena_stats  # noqa: E402
+
 log = logging.getLogger("mm")
 STOP = False
 
@@ -55,6 +58,7 @@ class Bot:
         self.last_refresh = 0.0
         self.hp = None
         self.hp_at = 0.0
+        self.goal_at = 0.0
         log.info("start account=%s owner=%s agent=%s contract=%s(id %s) size=%s maxpos=%s dry=%s",
                  self.account, self.owner, self.agent, a.contract, self.cid, a.size, a.max_position, a.dry_run)
 
@@ -112,6 +116,22 @@ class Bot:
                 log.warning("hp read failed: %r", e)
         return self.hp
 
+    def goals_met(self):
+        """True once today's accepted orders and this week's volume both reach their goals."""
+        a = self.a
+        if not (a.goal_orders or a.goal_volume) or time.time() - self.goal_at < a.goal_check:
+            return False
+        self.goal_at = time.time()
+        try:
+            orders, rej = arena_stats.today_orders(self.account)
+            vol, src = arena_stats.week_volume(self.owner, self.account)
+        except Exception as e:
+            log.warning("goal check failed: %r", e)
+            return False
+        log.info("goals: orders today %d/%d (rejected %d), week volume %.0f/%.0f (%s)",
+                 orders, a.goal_orders, rej, vol, a.goal_volume, src)
+        return orders >= a.goal_orders and vol >= a.goal_volume
+
     # ---------- actions ----------
     def cancel(self, cloids):
         if not cloids:
@@ -168,37 +188,39 @@ class Bot:
         # skew ticks per order-size of inventory, so fills lean toward flat.
         lots = pos / self.size if self.size else 0
         back = int(round(abs(lots) * self.a.skew))
-        want = {}
+        sides = []
         if pos < self.max_pos:
-            want["buy"] = bid - (back if pos > 0 else 0)
+            sides.append("buy")
         if pos > -self.max_pos:
-            want["sell"] = ask + (back if pos < 0 else 0)
+            sides.append("sell")
+        want = []
+        for k in range(self.a.levels):
+            for s in sides:
+                if s == "buy":
+                    want.append(("buy", bid - (back if pos > 0 else 0) - k * self.a.level_gap))
+                else:
+                    want.append(("sell", ask + (back if pos < 0 else 0) + k * self.a.level_gap))
+        want_set = set(want)
 
         hp_low = hp is not None and hp < self.a.min_hp
         due = time.time() - self.last_refresh >= self.a.refresh
-        stale = [c for c, o in self.live.items() if want.get(o["side"]) != o["px"]]
+        stale = [c for c, o in self.live.items() if (o["side"], o["px"]) not in want_set]
         # Price-driven re-quotes are rate limited so HP is not burned on every tick.
-        if time.time() - self.last_refresh < self.a.requote:
-            stale = [c for c in stale if self.live[c]["side"] not in want]
-        have = {o["side"] for o in self.live.values()}
-        missing = [s for s in want if s not in have]
-
+        if hp_low or time.time() - self.last_refresh < self.a.requote:
+            stale = [c for c in stale if self.live[c]["side"] not in sides]
         if hp_low:
-            # Keep existing quotes; only fill gaps once in a while to recover HP through fills.
             log.warning("HP low (%s): holding quotes", hp)
-            stale = [c for c in stale if self.live[c]["side"] not in want]
-            if not due:
-                missing = []
         elif due:
             stale = list(self.live)
-            missing = list(want)
 
         if stale:
             self.cancel(stale)
-            have = {o["side"] for o in self.live.values()}
-            missing = sorted(set(missing) | {s for s in want if s not in have})
+        have = {(o["side"], o["px"]) for o in self.live.values()}
+        missing = [w for w in want if w not in have]
+        if hp_low and not due:
+            missing = []
         if missing:
-            self.place([(s, want[s]) for s in missing])
+            self.place(missing)
             self.last_refresh = time.time()
 
         log.info("bid=%s ask=%s pos=%s eq=%.2f hp=%s live=%d sent_today=%d",
@@ -221,6 +243,12 @@ class Bot:
                 log.exception("unexpected: %r", e)
                 time.sleep(10)
             n += 1
+            if self.goals_met():
+                log.info("goals reached")
+                break
+            if self.a.stop_at and time.strftime("%H:%M") >= self.a.stop_at:
+                log.info("stop-at %s reached", self.a.stop_at)
+                break
             if self.a.max_cycles and n >= self.a.max_cycles:
                 break
             time.sleep(self.a.interval)
@@ -244,10 +272,20 @@ def main():
     p.add_argument("--skew", type=float, default=3, help="ticks to back off per order-size of inventory")
     p.add_argument("--requote", type=float, default=20, help="min seconds between price-driven re-quotes")
     p.add_argument("--interval", type=float, default=5, help="seconds between loop steps")
+    p.add_argument("--levels", type=int, default=1, help="price levels quoted per side")
+    p.add_argument("--level-gap", type=int, default=2, help="ticks between quoted levels")
+    p.add_argument("--stop-at", default="", help="local HH:MM to stop (cancels resting orders)")
+    p.add_argument("--goal-orders", type=int, default=0, help="stop once today's accepted new orders reach this")
+    p.add_argument("--goal-volume", type=float, default=0, help="...and this week's qualifying volume (USDC) reaches this")
+    p.add_argument("--until-done", action="store_true", help="shortcut: --goal-orders 2000 --goal-volume 500000")
+    p.add_argument("--goal-check", type=float, default=120, help="seconds between goal checks")
     p.add_argument("--max-cycles", type=int, default=0)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--log", default=str(Path.home() / "arena-bot/logs/mm.log"))
     a = p.parse_args()
+    if a.until_done:
+        a.goal_orders = a.goal_orders or arena_stats.DAY_TARGET
+        a.goal_volume = a.goal_volume or arena_stats.WEEK_VOLUME
     Path(a.log).parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         handlers=[logging.FileHandler(a.log), logging.StreamHandler()])

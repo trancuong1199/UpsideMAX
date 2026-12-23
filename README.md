@@ -124,5 +124,21 @@ Use either `nohup` or systemd, not both. Set `UPSIDE_SKILLS_DIR` if the skills r
 | `--refresh` | `50` | Seconds between forced re-quotes (2 new orders each) |
 | `--requote` | `20` | Minimum seconds between price-driven re-quotes |
 | `--interval` | `5` | Seconds between loop steps |
+| `--levels` | `1` | Price levels quoted per side |
+| `--level-gap` | `2` | Ticks between quoted levels |
+| `--stop-at` | — | Local `HH:MM` to stop (cancels resting orders) |
+| `--until-done` | off | Stop once today has 2,000 accepted orders **and** this week has 500,000 USDC volume |
+| `--goal-orders` / `--goal-volume` | `0` | Custom goals instead of `--until-done` |
+| `--goal-check` | `120` | Seconds between goal checks |
 | `--name` | `maxtran` | Launcher profile name |
 | `--passphrase-file` | `~/.private/arena.pass` | Profile passphrase |
+
+## Daily run (active day + weekly volume)
+
+Start after 11:00 (UTC+7), when the competition day rolls over. Fast pace, stops by itself:
+
+```bash
+python arena_mm.py --until-done --levels 2 --refresh 0 --interval 0.5
+```
+
+`python arena_tg.py --once` prints today's orders, fills and week volume.
