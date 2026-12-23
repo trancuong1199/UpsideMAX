@@ -127,7 +127,7 @@ Use either `nohup` or systemd, not both. Set `UPSIDE_SKILLS_DIR` if the skills r
 | `--levels` | `1` | Price levels quoted per side |
 | `--level-gap` | `2` | Ticks between quoted levels |
 | `--stop-at` | — | Local `HH:MM` to stop (cancels resting orders) |
-| `--until-done` | off | Stop once today has 2,000 accepted orders **and** this week has 500,000 USDC volume |
+| `--until-done` | off | Stop once today has 3,000 accepted orders (margin over the 2,000 rule) **and** this week has 500,000 USDC volume |
 | `--goal-orders` / `--goal-volume` | `0` | Custom goals instead of `--until-done` |
 | `--goal-check` | `120` | Seconds between goal checks |
 | `--name` | `maxtran` | Launcher profile name |

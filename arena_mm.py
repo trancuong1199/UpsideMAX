@@ -277,14 +277,14 @@ def main():
     p.add_argument("--stop-at", default="", help="local HH:MM to stop (cancels resting orders)")
     p.add_argument("--goal-orders", type=int, default=0, help="stop once today's accepted new orders reach this")
     p.add_argument("--goal-volume", type=float, default=0, help="...and this week's qualifying volume (USDC) reaches this")
-    p.add_argument("--until-done", action="store_true", help="shortcut: --goal-orders 2000 --goal-volume 500000")
+    p.add_argument("--until-done", action="store_true", help="shortcut: --goal-orders 3000 --goal-volume 500000 (3,000 leaves margin over the 2,000 rule)")
     p.add_argument("--goal-check", type=float, default=120, help="seconds between goal checks")
     p.add_argument("--max-cycles", type=int, default=0)
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--log", default=str(Path.home() / "arena-bot/logs/mm.log"))
     a = p.parse_args()
     if a.until_done:
-        a.goal_orders = a.goal_orders or arena_stats.DAY_TARGET
+        a.goal_orders = a.goal_orders or 3000
         a.goal_volume = a.goal_volume or arena_stats.WEEK_VOLUME
     Path(a.log).parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
